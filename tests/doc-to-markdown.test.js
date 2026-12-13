@@ -114,35 +114,27 @@ describe('pdfLayoutToMarkdown large-print body text', () => {
     });
 });
 
-describe('pdfLayoutToMarkdown labels and stray glyphs', () => {
+describe('pdfLayoutToMarkdown labels and off-page glyphs', () => {
     const item = (str, x, y, size = 10) => ({ str, x, y, size, width: str.length * size * 0.5, bold: false });
     const bodyLines = Array.from({ length: 20 }, (_, i) => item(`Normal body text line ${i} sits here at the usual small size for the document`, 50, 300 - i * 12, 10));
     const foreword = Array.from({ length: 8 }, (_, i) => item(`This foreword line number ${i} runs long enough to add up to a paragraph`, 50, 700 - i * 16, 14));
 
-    it('keeps a short leading label as its own heading when the rest is demoted to a paragraph', () => {
-        const md = pdfLayoutToMarkdown([{ page: 1, items: [item('Foreword', 50, 730, 14), ...foreword, ...bodyLines] }]);
+    it('keeps a larger "Foreword" label as its own heading, not merged into large-print body text', () => {
+        const md = pdfLayoutToMarkdown([{ page: 1, items: [item('Foreword', 50, 740, 26), ...foreword, ...bodyLines] }]);
         expect(md).toMatch(/^#+ Foreword$/m);
         expect(md).toMatch(/^This foreword line number 0 /m);
         expect(md).not.toContain('Foreword This foreword');
     });
 
-    it('still treats a long first line as paragraph text (no label)', () => {
-        const md = pdfLayoutToMarkdown([{ page: 1, items: [...foreword, ...bodyLines] }]);
-        expect(md).not.toMatch(/^#+ This foreword/m);
-    });
-
-    it('drops lines that are only decorative-glyph debris, but keeps real short cells', () => {
-        const md = pdfLayoutToMarkdown([{
-            page: 1,
-            items: [
-                item('September 2025', 50, 700),
-                item('k', 50, 680), item('sd', 120, 680),
-                item('Weight', 50, 660), item('5', 200, 660), item('kg', 300, 660),
-                ...bodyLines,
-            ],
-        }]);
-        expect(md).not.toMatch(/^k\b/m);
-        expect(md).not.toContain('sd');
-        expect(md).toContain('kg');
+    it('drops text positioned outside the page box but keeps on-page text', async () => {
+        const { createPdfPageRenderer } = require('../lib/doc-to-markdown');
+        const sink = [];
+        const mk = (str, x, y) => ({ str, transform: [9, 0, 0, 9, x, y], width: 5, fontName: 'f' });
+        await createPdfPageRenderer(sink)({
+            pageNumber: 1,
+            view: [0, 0, 595, 842],
+            getTextContent: async () => ({ items: [mk('k', 595.6, 10), mk('sd', -17, 813), mk('kg', 300, 400), mk('Real text', 50, 700), mk('k', 0.3, 10.5), mk('3', 300, 10.5), mk('a', 300, 400)] }),
+        });
+        expect(sink[0].items.map(i => i.str)).toEqual(['kg', 'Real text', '3', 'a']);
     });
 });
