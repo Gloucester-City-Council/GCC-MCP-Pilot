@@ -1,0 +1,101 @@
+'use strict';
+
+const {
+    htmlToMarkdown,
+    docxToMarkdown,
+    pdfLayoutToMarkdown,
+    detectConverter,
+} = require('../lib/doc-to-markdown');
+
+describe('htmlToMarkdown (DOCX route, as in MarkItDown)', () => {
+    it('converts headings, emphasis, links and escapes markdown characters', () => {
+        const md = htmlToMarkdown('<h1>Title</h1><p>Some <strong>bold</strong>, <em>italic</em> &amp; <a href="https://x.test">link</a> a*b</p>');
+        expect(md).toBe('# Title\n\nSome **bold**, *italic* & [link](https://x.test) a\\*b');
+    });
+
+    it('converts nested lists', () => {
+        const md = htmlToMarkdown('<ul><li>One<ul><li>Nested</li></ul></li><li>Two</li></ul><ol><li>A</li><li>B</li></ol>');
+        expect(md).toBe('- One\n  - Nested\n- Two\n\n1. A\n2. B');
+    });
+
+    it('converts tables with a header row and escapes pipes', () => {
+        const md = htmlToMarkdown('<table><tr><td>Name</td><td>Fee</td></tr><tr><td>a|b</td><td>£5</td></tr></table>');
+        expect(md).toBe('| Name | Fee |\n| --- | --- |\n| a\\|b | £5 |');
+    });
+
+    it('never emits image data, only alt text', () => {
+        const md = htmlToMarkdown('<p>x <img src="data:image/png;base64,AAAA" alt="Logo"/></p>');
+        expect(md).not.toMatch(/base64/);
+        expect(md).toContain('![Logo]');
+    });
+});
+
+describe('docxToMarkdown', () => {
+    it('uses mammoth.convertToHtml and surfaces warnings', async () => {
+        const mammoth = {
+            images: { imgElement: jest.fn(fn => fn) },
+            convertToHtml: jest.fn().mockResolvedValue({ value: '<h2>Hi</h2><p>there</p>', messages: [{ message: 'w1' }] }),
+        };
+        const out = await docxToMarkdown(Buffer.from('x'), mammoth);
+        expect(out).toEqual({ markdown: '## Hi\n\nthere', warnings: ['w1'] });
+    });
+});
+
+describe('pdfLayoutToMarkdown', () => {
+    const item = (str, x, y, size = 10, width = str.length * size * 0.5) => ({ str, x, y, size, width, bold: false });
+
+    it('detects headings by relative font size, lists, and re-joins wrapped lines', () => {
+        const md = pdfLayoutToMarkdown([{
+            page: 1,
+            items: [
+                item('Big Title', 50, 700, 20),
+                item('This is a para-', 50, 670),
+                item('graph that wraps here.', 50, 658),
+                item('• First point', 50, 630),
+                item('• Second point', 50, 618),
+                item('More body text to anchor the body size so it dominates the page.', 50, 580),
+                item('And a little more body text to be sure of the dominant size.', 50, 568),
+            ],
+        }]);
+        expect(md).toContain('# Big Title');
+        expect(md).toContain('This is a paragraph that wraps here.');
+        expect(md).toContain('- First point\n- Second point');
+    });
+
+    it('renders rows sharing a column layout as a table', () => {
+        const md = pdfLayoutToMarkdown([{
+            page: 1,
+            items: [
+                item('Band', 50, 700), item('Rate', 300, 700),
+                item('A', 50, 688), item('1.5', 300, 688),
+                item('B', 50, 676), item('2.5', 300, 676),
+            ],
+        }]);
+        expect(md).toBe('| Band | Rate |\n| --- | --- |\n| A | 1.5 |\n| B | 2.5 |');
+    });
+
+    it('drops repeating headers/footers and bare page numbers', () => {
+        const page = n => ({
+            page: n,
+            items: [
+                item('GCC Cabinet Report', 50, 780),
+                item('Gloucester City Council', 50, 768),
+                item(`Real content for page ${n} goes in the middle here`, 50, 400),
+                ...[1, 2, 3, 4, 5].map(i => item(`Body line ${i} of unique page ${n} text here`, 50, 388 - i * 12)),
+                item(String(n), 300, 30),
+            ],
+        });
+        const md = pdfLayoutToMarkdown([page(1), page(2), page(3)]);
+        expect(md).not.toContain('GCC Cabinet Report');
+        expect(md).toContain('Real content for page 2');
+        expect(md).not.toMatch(/^3$/m);
+    });
+});
+
+describe('detectConverter', () => {
+    it('matches by content type or extension, ignoring the query string', () => {
+        expect(detectConverter('application/pdf', 'https://a/b')).toBe('pdf');
+        expect(detectConverter('', 'https://a/b.docx?x=1')).toBe('docx');
+        expect(detectConverter('application/msword', 'https://a/b.doc')).toBeNull();
+    });
+});
