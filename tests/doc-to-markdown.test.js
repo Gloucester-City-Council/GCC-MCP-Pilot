@@ -113,3 +113,36 @@ describe('pdfLayoutToMarkdown large-print body text', () => {
         expect(md).toContain('line number 7 runs long');
     });
 });
+
+describe('pdfLayoutToMarkdown labels and stray glyphs', () => {
+    const item = (str, x, y, size = 10) => ({ str, x, y, size, width: str.length * size * 0.5, bold: false });
+    const bodyLines = Array.from({ length: 20 }, (_, i) => item(`Normal body text line ${i} sits here at the usual small size for the document`, 50, 300 - i * 12, 10));
+    const foreword = Array.from({ length: 8 }, (_, i) => item(`This foreword line number ${i} runs long enough to add up to a paragraph`, 50, 700 - i * 16, 14));
+
+    it('keeps a short leading label as its own heading when the rest is demoted to a paragraph', () => {
+        const md = pdfLayoutToMarkdown([{ page: 1, items: [item('Foreword', 50, 730, 14), ...foreword, ...bodyLines] }]);
+        expect(md).toMatch(/^#+ Foreword$/m);
+        expect(md).toMatch(/^This foreword line number 0 /m);
+        expect(md).not.toContain('Foreword This foreword');
+    });
+
+    it('still treats a long first line as paragraph text (no label)', () => {
+        const md = pdfLayoutToMarkdown([{ page: 1, items: [...foreword, ...bodyLines] }]);
+        expect(md).not.toMatch(/^#+ This foreword/m);
+    });
+
+    it('drops lines that are only decorative-glyph debris, but keeps real short cells', () => {
+        const md = pdfLayoutToMarkdown([{
+            page: 1,
+            items: [
+                item('September 2025', 50, 700),
+                item('k', 50, 680), item('sd', 120, 680),
+                item('Weight', 50, 660), item('5', 200, 660), item('kg', 300, 660),
+                ...bodyLines,
+            ],
+        }]);
+        expect(md).not.toMatch(/^k\b/m);
+        expect(md).not.toContain('sd');
+        expect(md).toContain('kg');
+    });
+});
