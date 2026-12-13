@@ -138,3 +138,31 @@ describe('pdfLayoutToMarkdown labels and off-page glyphs', () => {
         expect(sink[0].items.map(i => i.str)).toEqual(['kg', 'Real text', '3', 'a']);
     });
 });
+
+describe('pdfLayoutToMarkdown large-print sentences', () => {
+    const item = (str, x, y, size = 10) => ({ str, x, y, size, width: str.length * size * 0.5, bold: false });
+    const body = Array.from({ length: 20 }, (_, i) => item(`Normal body text line ${i} sits here at the usual small size for the document`, 50, 200 - i * 12, 10));
+
+    it('keeps real titles as headings but demotes large-print sentences, quotes and long lines', () => {
+        const md = pdfLayoutToMarkdown([{
+            page: 1,
+            items: [
+                item('Our recommendations', 50, 800, 20),
+                item('Lost opportunities – What could go wrong?', 50, 760, 20),
+                item('Economic dynamism is not confined to the capital or core cities.', 50, 720, 20),
+                item('“Allow us to move into the future instead of being held back by the past', 50, 680, 20),
+                item('“”', 50, 600, 20),
+                item('and communities to connect”', 50, 560, 20),
+                item('By reforming outmoded boundaries so cities can plan and deliver across the real places where people live, work and move.', 50, 520, 20),
+                ...body,
+            ],
+        }]);
+        expect(md).toMatch(/^#+ Our recommendations$/m);
+        expect(md).toMatch(/^#+ Lost opportunities – What could go wrong\?$/m);
+        expect(md).toMatch(/^Economic dynamism is not confined to the capital or core cities\.$/m);
+        expect(md).toMatch(/^“Allow us to move/m);
+        expect(md).toMatch(/^By reforming outmoded/m);
+        expect(md).not.toMatch(/^#+ (Economic dynamism|“Allow|By reforming|and communities)/m);
+        expect(md).not.toMatch(/^#* *“”$/m);
+    });
+});
