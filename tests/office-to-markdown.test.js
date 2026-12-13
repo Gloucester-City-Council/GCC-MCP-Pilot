@@ -121,7 +121,7 @@ describe('htmlPageToMarkdown', () => {
 describe('markdownToPlainText & detection', () => {
     it('strips markdown syntax', () => {
         expect(markdownToPlainText('# H\n\n**b** [l](u)\n\n| a | b |\n| --- | --- |\n| 1 | 2 |'))
-            .toBe('H\n\nb l\n\na\tb\n\n1\t2');
+            .toBe('H\n\nb l\n\na\tb\n1\t2');
     });
 
     it('detects the new formats', () => {

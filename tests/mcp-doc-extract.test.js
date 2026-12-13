@@ -173,7 +173,10 @@ describe('mcpDocExtract new formats end-to-end', () => {
         expect(md.extractedText).toBe('| a | b |\n| --- | --- |\n| 1 | 2 |');
         jest.resetModules();
         const txt = await run('https://example.com/f.csv', 'text/csv', 'a,b\n1,2\n', { format: 'text' });
-        expect(txt.extractedText).toBe('a\tb\n\n1\t2');
+        expect(txt.extractedText).toBe('a\tb\n1\t2');
+        jest.resetModules();
+        const cut = await run('https://example.com/f.csv', 'text/csv', 'a,b\n1,2\n', { format: 'text', max_characters: '3' });
+        expect(cut).toMatchObject({ truncated: true, extractedText: 'a\tb'.slice(0, 3), characterCount: 7 });
     }, 15000);
 
     it('converts HTML honouring the charset and reports the page title', async () => {

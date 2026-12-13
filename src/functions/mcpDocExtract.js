@@ -261,10 +261,12 @@ async function convertNativeMarkdown(docType, buffer, contentType) {
 
 /** Caps output length so a huge document cannot blow the model's context. */
 function applyLimit(text, maxCharacters) {
-    if (!Number.isFinite(maxCharacters) || maxCharacters <= 0 || text.length <= maxCharacters) {
+    // Some MCP clients send integers as strings; accept numeric strings too.
+    const limit = typeof maxCharacters === 'string' && maxCharacters.trim() !== '' ? Number(maxCharacters) : maxCharacters;
+    if (!Number.isFinite(limit) || limit <= 0 || text.length <= limit) {
         return { text, truncated: false };
     }
-    return { text: text.slice(0, maxCharacters), truncated: true };
+    return { text: text.slice(0, Math.floor(limit)), truncated: true };
 }
 
 // ─── Tool definition ──────────────────────────────────────────────────────────
