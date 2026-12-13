@@ -4,7 +4,9 @@
  * Exposes a single MCP tool: fetch_document_content
  * Endpoint: POST /api/mcp-doc-extract
  *
- * Fetches PDF or DOCX files from public URLs and returns AI-usable extracted text.
+ * Fetches PDF or DOCX files from public URLs and converts them to structured Markdown
+ * (headings, lists, tables, emphasis, links) in the spirit of Microsoft MarkItDown,
+ * or to plain text on request. Conversion logic lives in lib/doc-to-markdown.js.
  * Respects robots.txt, enforces per-domain rate limiting, and blocks SSRF
  * attempts against private IP ranges.
  *
@@ -19,6 +21,12 @@
 const { app } = require('@azure/functions');
 const pdfParse = require('pdf-parse');
 const mammoth = require('mammoth');
+const {
+    docxToMarkdown,
+    createPdfPageRenderer,
+    pdfLayoutToMarkdown,
+    detectConverter,
+} = require('../../lib/doc-to-markdown');
 
 const USER_AGENT = 'DocExtractMCP/1.0 (Azure Function MCP; respects robots.txt)';
 const FETCH_TIMEOUT_MS = 30_000; // Documents can be larger than HTML pages
@@ -167,44 +175,56 @@ async function applyRateLimit(domain, crawlDelayMs) {
  * @returns {'pdf'|'docx'|null}
  */
 function detectDocumentType(contentType, url) {
-    const ct = (contentType || '').toLowerCase();
-    const urlLower = (url || '').toLowerCase().split('?')[0]; // strip query string for extension check
-
-    if (ct.includes('application/pdf') || urlLower.endsWith('.pdf')) return 'pdf';
-    if (
-        ct.includes('application/vnd.openxmlformats-officedocument.wordprocessingml.document') ||
-        urlLower.endsWith('.docx')
-    ) return 'docx';
-
-    return null;
+    return detectConverter(contentType, url);
 }
 
 // ─── Text extraction ──────────────────────────────────────────────────────────
 /**
- * Extracts text content from a PDF buffer.
+ * Extracts content from a PDF buffer as Markdown (default) or plain text.
+ * Falls back to pdf-parse plain text if no layout information was captured.
  * @param {Buffer} buffer
- * @returns {Promise<{ text: string, pageCount: number, metadata: object }>}
+ * @param {'markdown'|'text'} format
+ * @returns {Promise<{ text: string, pageCount: number, metadata: object, structured: boolean }>}
  */
-async function extractPdf(buffer) {
-    const data = await pdfParse(buffer);
+async function extractPdf(buffer, format = 'markdown') {
+    if (format === 'text') {
+        const data = await pdfParse(buffer);
+        return { text: data.text, pageCount: data.numpages, metadata: data.info || {}, structured: false };
+    }
+    const pages = [];
+    const data = await pdfParse(buffer, { pagerender: createPdfPageRenderer(pages) });
+    const markdown = pages.length ? pdfLayoutToMarkdown(pages) : '';
+    // Scanned/odd PDFs may yield no positioned text; fall back rather than return nothing.
+    const structured = markdown.length > 0;
     return {
-        text: data.text,
+        text: structured ? markdown : data.text,
         pageCount: data.numpages,
         metadata: data.info || {},
+        structured,
     };
 }
 
 /**
- * Extracts text content from a DOCX buffer.
+ * Extracts content from a DOCX buffer as Markdown (default) or plain text.
  * @param {Buffer} buffer
+ * @param {'markdown'|'text'} format
  * @returns {Promise<{ text: string, warnings: string[] }>}
  */
-async function extractDocx(buffer) {
-    const result = await mammoth.extractRawText({ buffer });
-    return {
-        text: result.value,
-        warnings: result.messages.map(m => m.message),
-    };
+async function extractDocx(buffer, format = 'markdown') {
+    if (format === 'text') {
+        const result = await mammoth.extractRawText({ buffer });
+        return { text: result.value, warnings: result.messages.map(m => m.message) };
+    }
+    const { markdown, warnings } = await docxToMarkdown(buffer, mammoth);
+    return { text: markdown, warnings };
+}
+
+/** Caps output length so a huge document cannot blow the model's context. */
+function applyLimit(text, maxCharacters) {
+    if (!Number.isFinite(maxCharacters) || maxCharacters <= 0 || text.length <= maxCharacters) {
+        return { text, truncated: false };
+    }
+    return { text: text.slice(0, maxCharacters), truncated: true };
 }
 
 // ─── Tool definition ──────────────────────────────────────────────────────────
@@ -212,13 +232,14 @@ const TOOLS = [
     {
         name: 'fetch_document_content',
         description: [
-            'Fetches a PDF or DOCX document from a public URL and returns the extracted text content for AI analysis.',
+            'Fetches a PDF or DOCX document from a public URL and converts it to Markdown for AI analysis (headings, lists, tables, bold/italic and links are preserved; repeated page headers/footers and image data are removed).',
+            'Set format to "text" for plain unformatted text instead.',
             'Supported formats: PDF (.pdf) and Word documents (.docx).',
             '⚠️ Image-based (scanned) documents are not supported — OCR is out of scope at this stage; scanned pages will return empty or partial text.',
             'Respects robots.txt (checks * and DocExtractMCP user-agent rules).',
             'Enforces a minimum 2-second per-domain rate limit (or crawl-delay if longer).',
             'Blocks requests to private/internal IP ranges to prevent SSRF.',
-            'Returns: documentType, extractedText, pageCount (PDF only), characterCount, metadata, and any extraction warnings.',
+            'Returns: documentType, format, extractedText, pageCount (PDF only), characterCount, truncated, metadata, and any extraction warnings.',
         ].join(' '),
         inputSchema: {
             type: 'object',
@@ -227,6 +248,16 @@ const TOOLS = [
                     type: 'string',
                     description: 'The URL of the PDF or DOCX document to fetch. Must use http or https.',
                 },
+                format: {
+                    type: 'string',
+                    enum: ['markdown', 'text'],
+                    description: 'Output format. "markdown" (default) keeps document structure; "text" returns plain text.',
+                },
+                max_characters: {
+                    type: 'integer',
+                    minimum: 1,
+                    description: 'Optional cap on returned characters. If exceeded, output is cut and truncated=true is returned.',
+                },
             },
             required: ['url'],
         },
@@ -234,7 +265,8 @@ const TOOLS = [
 ];
 
 // ─── Tool handler ─────────────────────────────────────────────────────────────
-async function handleFetchDocumentContent({ url }, context) {
+async function handleFetchDocumentContent({ url, format, max_characters: maxCharacters }, context) {
+    const outFormat = format === 'text' ? 'text' : 'markdown';
     // 1. Validate URL
     const validation = validateUrl(url);
     if (!validation.ok) {
@@ -340,25 +372,35 @@ async function handleFetchDocumentContent({ url }, context) {
     // 8. Extract text content
     try {
         if (docType === 'pdf') {
-            const { text, pageCount, metadata } = await extractPdf(buffer);
-            context.log(`fetch_document_content: PDF extracted ${pageCount} pages, ${text.length} chars from ${finalUrl}`);
-            return {
+            const { text: full, pageCount, metadata, structured } = await extractPdf(buffer, outFormat);
+            const { text, truncated } = applyLimit(full, maxCharacters);
+            context.log(`fetch_document_content: PDF extracted ${pageCount} pages, ${full.length} chars from ${finalUrl}`);
+            const result = {
                 url: finalUrl,
                 documentType: 'pdf',
+                format: structured ? 'markdown' : 'text',
                 pageCount,
-                characterCount: text.length,
+                characterCount: full.length,
+                truncated,
                 metadata,
                 extractedText: text,
             };
+            if (outFormat === 'markdown' && !structured) {
+                result.warnings = ['No text layout found (possibly a scanned PDF); returned plain text.'];
+            }
+            return result;
         }
 
         if (docType === 'docx') {
-            const { text, warnings } = await extractDocx(buffer);
-            context.log(`fetch_document_content: DOCX extracted ${text.length} chars from ${finalUrl}`);
+            const { text: full, warnings } = await extractDocx(buffer, outFormat);
+            const { text, truncated } = applyLimit(full, maxCharacters);
+            context.log(`fetch_document_content: DOCX extracted ${full.length} chars from ${finalUrl}`);
             const result = {
                 url: finalUrl,
                 documentType: 'docx',
-                characterCount: text.length,
+                format: outFormat,
+                characterCount: full.length,
+                truncated,
                 extractedText: text,
             };
             if (warnings.length > 0) result.warnings = warnings;
@@ -383,12 +425,13 @@ const MANIFEST = {
         version: '1.0.0',
         instructions: `📄 DOCUMENT EXTRACTION MCP
 
-Fetches PDF and DOCX documents from public URLs and returns AI-readable extracted text.
+Fetches PDF and DOCX documents from public URLs and converts them to AI-readable Markdown
+(MarkItDown-style: headings, lists, tables and emphasis preserved; plain text via format="text").
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 📋 TOOLS
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-- fetch_document_content — Extract text from a PDF or DOCX at a given URL
+- fetch_document_content — Convert a PDF or DOCX at a given URL to Markdown (args: url, format, max_characters)
 
 ⚠️  Respects robots.txt. Private/internal IP ranges are blocked (SSRF protection).
 Rate limited to one request per domain per 2 seconds (or crawl-delay if longer).

@@ -102,3 +102,42 @@ describe('mcpDocExtract bug fixes and optimizations', () => {
         expect(arrayBufferMock).not.toHaveBeenCalled();
     });
 });
+
+describe('mcpDocExtract markdown output', () => {
+    afterEach(() => {
+        jest.resetModules();
+        delete global.fetch;
+    });
+
+    it('returns markdown for DOCX by default and plain text when format=text', async () => {
+        const httpMock = jest.fn();
+        jest.doMock('@azure/functions', () => ({ app: { http: httpMock } }));
+        jest.doMock('pdf-parse', () => jest.fn());
+        jest.doMock('mammoth', () => ({
+            images: { imgElement: fn => fn },
+            convertToHtml: jest.fn().mockResolvedValue({ value: '<h1>Doc</h1><p>Body</p>', messages: [] }),
+            extractRawText: jest.fn().mockResolvedValue({ value: 'Doc\nBody', messages: [] }),
+        }));
+        const docx = () => ({
+            ok: true,
+            url: 'https://example.com/a.docx',
+            headers: { get: k => (k === 'content-type' ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' : null) },
+            arrayBuffer: jest.fn().mockResolvedValue(new ArrayBuffer(4)),
+        });
+        global.fetch = jest.fn().mockResolvedValue({ ok: false });
+        global.fetch.mockResolvedValueOnce({ ok: false }).mockResolvedValueOnce(docx());
+        require('../src/functions/mcpDocExtract');
+        const handler = httpMock.mock.calls[0][1].handler;
+        const call = async args => {
+            const res = await handler({ json: async () => ({ jsonrpc: '2.0', method: 'tools/call', params: { name: 'fetch_document_content', arguments: args }, id: 1 }) },
+                { log: Object.assign(jest.fn(), { error: jest.fn() }) });
+            return JSON.parse(JSON.parse(res.body).result.content[0].text);
+        };
+
+        const md = await call({ url: 'https://example.com/a.docx', max_characters: 5 });
+        expect(md.format).toBe('markdown');
+        expect(md.extractedText).toBe('# Doc');
+        expect(md.truncated).toBe(true);
+        expect(md.characterCount).toBe('# Doc\n\nBody'.length);
+    }, 15000);
+});
