@@ -99,3 +99,17 @@ describe('detectConverter', () => {
         expect(detectConverter('application/msword', 'https://a/b.doc')).toBeNull();
     });
 });
+
+describe('pdfLayoutToMarkdown large-print body text', () => {
+    const item = (str, x, y, size = 10) => ({ str, x, y, size, width: str.length * size * 0.5, bold: false });
+
+    it('does not turn a long run of larger-font lines into a heading', () => {
+        const long = Array.from({ length: 8 }, (_, i) => item(`This foreword line number ${i} runs long enough to add up to a paragraph`, 50, 700 - i * 16, 14));
+        const body = Array.from({ length: 20 }, (_, i) => item(`Normal body text line ${i} sits here at the usual small size for the document`, 50, 400 - i * 12, 10));
+        const md = pdfLayoutToMarkdown([{ page: 1, items: [item('Real Title', 50, 780, 24), ...long, ...body] }]);
+        expect(md).toContain('# Real Title');
+        expect(md).not.toMatch(/^#+ This foreword/m);
+        expect(md).toContain('This foreword line number 0 runs long');
+        expect(md).toContain('line number 7 runs long');
+    });
+});
