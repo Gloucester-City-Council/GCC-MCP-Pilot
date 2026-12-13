@@ -166,3 +166,52 @@ describe('pdfLayoutToMarkdown large-print sentences', () => {
         expect(md).not.toMatch(/^#* *“”$/m);
     });
 });
+
+describe('splitColumns / pdfLayoutToMarkdown column handling', () => {
+    const { splitColumns } = require('../lib/doc-to-markdown');
+    const item = (str, x, y, size = 10, width) => ({ str, x, y, size, width: width ?? str.length * size * 0.5, bold: false });
+    // a text column: n long lines starting at (x, top)
+    const column = (label, x, top, n = 12) => Array.from({ length: n }, (_, i) =>
+        item(`${label} line ${i} of flowing text that is long enough to fill`, x, top - i * 12, 10, 200));
+
+    it('reads each column top to bottom instead of interleaving lines across the gutter', () => {
+        const md = pdfLayoutToMarkdown([{ page: 1, items: [...column('Left', 50, 700), ...column('Right', 330, 700)] }]);
+        expect(md.indexOf('Left line 11')).toBeGreaterThan(-1);
+        expect(md.indexOf('Left line 11')).toBeLessThan(md.indexOf('Right line 0'));
+    });
+
+    it('treats a full-width title as a band separator: title, then left column, then right column', () => {
+        const title = item('A Full Width Title Across The Page', 50, 780, 20, 480);
+        const md = pdfLayoutToMarkdown([{ page: 1, items: [title, ...column('Left', 50, 740), ...column('Right', 330, 740)] }]);
+        expect(md.indexOf('Full Width Title')).toBeLessThan(md.indexOf('Left line 0'));
+        expect(md.indexOf('Left line 11')).toBeLessThan(md.indexOf('Right line 0'));
+    });
+
+    it('reads three columns left to right', () => {
+        const items = [...column('One', 40, 700), ...column('Two', 230, 700), ...column('Three', 420, 700)]
+            .map(i => ({ ...i, width: 150 }));
+        const md = pdfLayoutToMarkdown([{ page: 1, items }]);
+        expect(md.indexOf('One line 11')).toBeLessThan(md.indexOf('Two line 0'));
+        expect(md.indexOf('Two line 11')).toBeLessThan(md.indexOf('Three line 0'));
+    });
+
+    it('does not split a table of short cells that merely line up', () => {
+        const rows = Array.from({ length: 12 }, (_, i) => [item(`Item ${i}`, 50, 700 - i * 14, 10, 40), item(`${i}.50`, 330, 700 - i * 14, 10, 30)]).flat();
+        expect(splitColumns(rows).every(s => !s.column)).toBe(true);
+        const md = pdfLayoutToMarkdown([{ page: 1, items: rows }]);
+        expect(md).toContain('| Item 0 | 0.50 |');
+    });
+
+    it('leaves ordinary single-column pages alone', () => {
+        const lines = Array.from({ length: 30 }, (_, i) => item(`Single column line ${i} that runs most of the way across the page width here`, 50, 750 - i * 12, 10, 480));
+        expect(splitColumns(lines)).toHaveLength(1);
+        expect(splitColumns(lines)[0].column).toBe(false);
+    });
+
+    it('joins a paragraph that runs from the bottom of one column to the top of the next', () => {
+        const left = column('Left', 50, 700).map((l, i, a) => (i === a.length - 1 ? { ...l, str: 'and the sentence carries on over the page into the next column without a stop' } : l));
+        const right = column('Right', 330, 700).map((l, i) => (i === 0 ? { ...l, str: 'the next column and finishes here.' } : l));
+        const md = pdfLayoutToMarkdown([{ page: 1, items: [...left, ...right] }]);
+        expect(md).toContain('without a stop the next column and finishes here.');
+    });
+});
