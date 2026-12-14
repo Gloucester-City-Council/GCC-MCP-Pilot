@@ -409,3 +409,52 @@ describe('tick-matrix tables', () => {
         expect(md).toContain('| Single pot | X | X | X |');
     });
 });
+
+describe('wrapped table row labels, dot leaders and control characters', () => {
+    const item = (str, x, y, size = 10, width) => ({ str, x, y, size, width: width ?? str.length * size * 0.5, bold: false });
+    const row = (label, y, nums) => [item(label, 78, y, 10, 150), ...nums.map((n, i) => item(n, 261 + i * 56, y, 10, 25))];
+
+    it('keeps figures centred between the lines of a wrapped row label and joins the label', () => {
+        const items = [
+            ...row('Housing (excluding HRA)', 325, ['1,038', '1,126', '1,149']),
+            item('Cultural, environmental and ', 78, 303.3, 10, 125), ...['3,043', '3,735', '3,839'].map((n, i) => item(n, 261 + i * 56, 297.4, 10, 25)), item('planning', 78, 291.8, 10, 38),
+            ...row('Police', 270, ['604', '704', '649']),
+        ];
+        const md = pdfLayoutToMarkdown([{ page: 1, items }]);
+        expect(md).toContain('| Cultural, environmental and planning | 3,043 | 3,735 | 3,839 |');
+        expect(md).toContain('| Police | 604 | 704 | 649 |');
+    });
+
+    it('joins a label head onto the row whose figures are on its last line', () => {
+        const items = [
+            ...row('Housing (excluding HRA)', 340, ['1,038', '1,126', '1,149']),
+            item('of this: number of dwellings not subject', 78, 320, 10, 190),
+            ...row('to a discount or charged a premium', 308, ['15,762', '15,812', '15,911']).map(i => (i.x > 200 ? { ...i, x: i.x + 30 } : i)),
+            ...row('Police', 288, ['604', '704', '649']),
+        ].map(i => (i.x > 200 ? { ...i, x: 261 + Math.round((i.x - 261) / 56) * 56 } : i));
+        const md = pdfLayoutToMarkdown([{ page: 1, items }]);
+        expect(md).toContain('| of this: number of dwellings not subject to a discount or charged a premium |');
+    });
+
+    it('turns dot-leader contents entries into plain lines, not headings, and strips control characters', () => {
+        const items = [
+            item('Contents', 50, 700, 20),
+            item('3.1 Summary of revenue expenditure .......................... 29', 50, 660, 16, 400),
+            ...Array.from({ length: 6 }, (_, i) => item(`Body text line ${i} with enough words to anchor the size`, 50, 620 - i * 12, 10, 380)),
+        ];
+        const md = pdfLayoutToMarkdown([{ page: 1, items }]);
+        expect(md).toContain('3.1 Summary of revenue expenditure … 29');
+        expect(md).not.toMatch(/^#+ 3\.1/m);
+    });
+
+    it('strips control characters from extracted text', async () => {
+        const { createPdfPageRenderer } = require('../lib/doc-to-markdown');
+        const sink = [];
+        await createPdfPageRenderer(sink)({
+            pageNumber: 1,
+            view: [0, 0, 595, 842],
+            getTextContent: async () => ({ items: [{ str: 'to 2024-25\b', transform: [10, 0, 0, 10, 50, 700], width: 40, fontName: 'f' }] }),
+        });
+        expect(sink[0].items.map(i => i.str)).toEqual(['to 2024-25']);
+    });
+});
