@@ -458,3 +458,28 @@ describe('wrapped table row labels, dot leaders and control characters', () => {
         expect(sink[0].items.map(i => i.str)).toEqual(['to 2024-25']);
     });
 });
+
+describe('suppressed-value cells, three-line labels, note-marker tails and vertical axes', () => {
+    const item = (str, x, y, size = 10, width) => ({ str, x, y, size, width: width ?? str.length * size * 0.5, bold: false });
+    const nums = (arr, y) => arr.map((n, i) => item(n, 261 + i * 56, y, 10, 25));
+
+    it('keeps [z] markers as cells and joins a note-marker tail and a three-line label into one row', () => {
+        const items = [
+            item('Housing', 78, 340, 10, 60), ...nums(['1', '2', '3'], 340),
+            item('of which are second homes charged a', 78, 320, 10, 150), ...nums(['[z]', '[z]', '170'], 314.1), item('premium [note 4]', 78, 308.5, 10, 90), item('[note 6]', 78, 297, 10, 40),
+            item('of this: number of dwellings', 78, 276, 10, 140), item('not subject to a discount', 78, 264.5, 10, 120), ...nums(['15,762', '15,812', '15,911'], 264.5),
+            item('Police', 78, 244, 10, 40), ...nums(['604', '704', '649'], 244),
+        ];
+        const md = pdfLayoutToMarkdown([{ page: 1, items }]);
+        expect(md).toContain('| of which are second homes charged a premium [note 4] [note 6] | [z] | [z] | 170 |');
+        expect(md).toContain('| of this: number of dwellings not subject to a discount | 15,762 | 15,812 | 15,911 |');
+    });
+
+    it('drops a vertical axis of evenly stepped bare numbers but keeps irregular lists of numbers', () => {
+        const axis = (vals, y0) => vals.map((v, i) => item(String(v), 40, y0 - i * 40, 9, 20));
+        const prose = Array.from({ length: 6 }, (_, i) => item(`Body paragraph line ${i} that carries real sentences for the page`, 100, 740 - i * 12, 10, 380));
+        const md = pdfLayoutToMarkdown([{ page: 1, items: [...prose, ...axis([180, 160, 140, 120, 100], 600), ...axis([24, 23, 22, 20], 300)] }]);
+        expect(md).not.toMatch(/^160$/m);
+        expect(md).toMatch(/^23$/m);
+    });
+});
