@@ -215,3 +215,104 @@ describe('splitColumns / pdfLayoutToMarkdown column handling', () => {
         expect(md).toContain('without a stop the next column and finishes here.');
     });
 });
+
+describe('page furniture, spaced years and page-break paragraphs', () => {
+    const item = (str, x, y, size = 10, width) => ({ str, x, y, size, width: width ?? str.length * size * 0.5, bold: false });
+    const body = (n, tag) => Array.from({ length: 8 }, (_, i) => item(`Unique ${tag} page ${n} body line ${i} with enough words to look real`, 50, 700 - i * 14, 10, 400));
+
+    it('strips different running heads on odd and even pages (books and reports)', () => {
+        const pages = Array.from({ length: 10 }, (_, k) => ({
+            page: k + 1,
+            items: [
+                ...body(k + 1, 'x'),
+                ...(k % 2 === 0
+                    ? [item(String(k + 1), 28, 26), item('A Case for Cities', 50, 26)]
+                    : [item('Inner Circle Consulting', 400, 26), item(String(k + 1), 560, 26)]),
+            ],
+        }));
+        const md = pdfLayoutToMarkdown(pages);
+        expect(md).not.toMatch(/A Case for Cities/);
+        expect(md).not.toMatch(/Inner Circle Consulting/);
+        expect(md).toContain('Unique x page 7 body line 3');
+    });
+
+    it('strips the shared footer from a short divider page too', () => {
+        const full = k => ({ page: k, items: [...body(k, 'x'), item(String(k), 28, 26), item('A Case for Cities', 50, 26)] });
+        const divider = { page: 3, items: [item('PART TWO', 50, 400, 30), item('3', 28, 26), item('A Case for Cities', 50, 26)] };
+        const md = pdfLayoutToMarkdown([full(1), full(2), divider, full(4), full(5), full(6)]);
+        expect(md).toContain('PART TWO');
+        expect(md).not.toContain('A Case for Cities');
+    });
+
+    it('joins years that the PDF stored as separate digit groups, but leaves other numbers alone', async () => {
+        const { createPdfPageRenderer } = require('../lib/doc-to-markdown');
+        const sink = [];
+        const mk = (str, x, y) => ({ str, transform: [10, 0, 0, 10, x, y], width: 30, fontName: 'f' });
+        await createPdfPageRenderer(sink)({
+            pageNumber: 1,
+            view: [0, 0, 595, 842],
+            getTextContent: async () => ({ items: [mk('2 0 11', 150, 500), mk('2 014', 150, 470), mk('1 2 3 4', 150, 440), mk('20 12 homes', 150, 410), mk('19 85', 150, 380)] }),
+        });
+        expect(sink[0].items.map(i => i.str)).toEqual(['2011', '2014', '1 2 3 4', '20 12 homes', '1985']);
+    });
+
+    it('starts a new paragraph at a page break after a finished sentence, but continues an unfinished one', () => {
+        const page = (n, firstLine, lastLine) => ({
+            page: n,
+            items: [item(firstLine, 50, 700, 10, 400), ...Array.from({ length: 6 }, (_, i) => item(`Filler body line ${n}-${i} of reasonably long ordinary text`, 50, 680 - i * 14, 10, 400)), item(lastLine, 50, 590, 10, 400)],
+        });
+        const done = pdfLayoutToMarkdown([page(1, 'Start of page one text here', 'The sentence ends here.'), page(2, 'Next page starts a new idea', 'Final line of the page here.')]);
+        expect(done).toContain('The sentence ends here.\n\nNext page starts');
+        const unfinished = pdfLayoutToMarkdown([page(1, 'Start of page one text here', 'and the sentence carries on over'), page(2, 'to the next page and ends there.', 'Final line of the page here.')]);
+        expect(unfinished).toContain('carries on over to the next page');
+        const label = pdfLayoutToMarkdown([page(1, 'Start of page one text here', 'and the sentence carries on over'), page(2, 'MAKING THE CASE', 'Final line of the page here.')]);
+        expect(label).toContain('carries on over\n\nMAKING THE CASE');
+    });
+});
+
+describe('section running heads, chart axes, text beside charts, continuation across blocks', () => {
+    const item = (str, x, y, size = 10, width) => ({ str, x, y, size, width: width ?? str.length * size * 0.5, bold: false });
+    const body = (n, top = 700) => Array.from({ length: 8 }, (_, i) => item(`Unique page ${n} body line ${i} with enough words to look real`, 50, top - i * 14, 10, 400));
+
+    it('drops a section label printed in the same place on 3+ pages, keeps one that appears twice', () => {
+        const pages = Array.from({ length: 8 }, (_, k) => ({
+            page: k + 1,
+            items: [...body(k + 1), ...(k < 4 ? [item('MAKING THE CASE', 28, 808, 9)] : k < 6 ? [item('KEY FACTS', 28, 808, 9)] : [])],
+        }));
+        const md = pdfLayoutToMarkdown(pages);
+        expect(md).not.toContain('MAKING THE CASE');
+        expect(md).toContain('KEY FACTS');
+    });
+
+    it('drops a lone line of bare numbers (chart axis) but keeps a numeric row inside a table', () => {
+        const axis = [item('2000', 50, 400), item('2005', 120, 400), item('2010', 190, 400), item('2015', 260, 400), item('2020', 330, 400)];
+        const table = [
+            item('Band', 50, 300), item('A', 200, 300), item('B', 300, 300), item('C', 400, 300),
+            item('Total', 50, 286), item('1', 200, 286), item('2', 300, 286), item('3', 400, 286),
+        ];
+        const md = pdfLayoutToMarkdown([{ page: 1, items: [...body(1), ...axis, ...table] }]);
+        expect(md).not.toMatch(/2000\s+2005/);
+        expect(md).toContain('| Total | 1 | 2 | 3 |');
+    });
+
+    it('splits flowing text beside a chart whose rows do not line up, but not a table with one long-text column', () => {
+        const { splitColumns } = require('../lib/doc-to-markdown');
+        const text = Array.from({ length: 10 }, (_, i) => item(`Right column flowing prose line ${i} that is long enough to count here`, 330, 700 - i * 12, 10, 200));
+        const chart = Array.from({ length: 10 }, (_, i) => item(`L${i}`, 60, 695.5 - i * 17, 8, 12));
+        expect(splitColumns([...text, ...chart]).some(s => s.column)).toBe(true);
+
+        const rows = Array.from({ length: 10 }, (_, i) => [
+            item(`Description of item ${i} which is a long sentence of ordinary prose text`, 50, 700 - i * 14, 10, 220),
+            item(`${i}.00`, 330, 700 - i * 14, 10, 30),
+        ]).flat();
+        expect(splitColumns(rows).some(s => s.column)).toBe(false);
+    });
+
+    it('keeps one paragraph when a block ends mid-sentence and the next starts in lower case', () => {
+        const wide = item('The legacy of this policymaking is a system that manages', 50, 700, 10, 480);
+        const left = Array.from({ length: 12 }, (_, i) => item(i === 0 ? 'decline rather than shaping growth. Left col line' : `Left line ${i} of flowing text that is long enough to fill`, 50, 660 - i * 12, 10, 200));
+        const right = Array.from({ length: 12 }, (_, i) => item(`Right line ${i} of flowing text that is long enough to fill`, 330, 660 - i * 12, 10, 200));
+        const md = pdfLayoutToMarkdown([{ page: 1, items: [wide, ...left, ...right] }]);
+        expect(md).toContain('a system that manages decline rather than shaping growth.');
+    });
+});
