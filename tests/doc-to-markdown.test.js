@@ -368,3 +368,26 @@ describe('narrow gutters and spanning headings', () => {
         expect(splitColumns(ragged).some(s => s.column)).toBe(false);
     });
 });
+
+describe('footnotes and wrapped list-like lines', () => {
+    const item = (str, x, y, size = 10, width) => ({ str, x, y, size, width: width ?? str.length * size * 0.5, bold: false });
+    const bodyLines = (n, last) => [
+        ...Array.from({ length: 6 }, (_, i) => item(`Page ${n} ordinary body line ${i} of reasonably long text`, 50, 700 - i * 14, 10, 400)),
+        item(last, 50, 610, 10, 400),
+    ];
+
+    it('holds page-foot footnotes back until the paragraph they interrupt has finished', () => {
+        const md = pdfLayoutToMarkdown([
+            { page: 1, items: [...bodyLines(1, 'and the argument carries on over'), item('1 First note text', 50, 90, 8, 200), item('2 Second note text', 50, 80, 8, 200)] },
+            { page: 2, items: [item('to the next page and ends there.', 50, 700, 10, 400), ...bodyLines(2, 'Final line here.').slice(0, 5).map((l, i) => ({ ...l, y: 680 - i * 14 }))] },
+        ]);
+        expect(md).toContain('carries on over to the next page and ends there.');
+        expect(md.indexOf('ends there.')).toBeLessThan(md.indexOf('1 First note text'));
+        expect(md).toContain('1 First note text\n\n2 Second note text');
+    });
+
+    it('joins a wrapped "a." footnote line instead of starting a new paragraph', () => {
+        const md = pdfLayoutToMarkdown([{ page: 1, items: [...bodyLines(1, 'Last body line.'), item("a. Includes 'External Trading Accounts' and", 50, 90, 8, 300), item('other items that wrap on.', 50, 80, 8, 200)] }]);
+        expect(md).toContain("a. Includes 'External Trading Accounts' and other items that wrap on.");
+    });
+});
