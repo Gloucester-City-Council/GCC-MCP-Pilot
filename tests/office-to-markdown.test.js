@@ -133,3 +133,22 @@ describe('markdownToPlainText & detection', () => {
         expect(detectConverter('application/msword', 'https://a/x.doc')).toBeNull();
     });
 });
+
+describe('zip-bomb limits', () => {
+    const wb = '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheets/></workbook>';
+
+    it('refuses a part that inflates past the per-part limit without reading it all', async () => {
+        const zip = new JSZip();
+        zip.file('xl/workbook.xml', wb);
+        zip.file('xl/sharedStrings.xml', 'a'.repeat(61_000_000));
+        const buf = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
+        expect(buf.length).toBeLessThan(2_000_000);
+        await expect(xlsxToMarkdown(buf)).rejects.toThrow(/too large/);
+    }, 30000);
+
+    it('refuses a file with an excessive number of parts', async () => {
+        const files = { 'xl/workbook.xml': wb };
+        for (let i = 0; i < 5100; i++) files[`junk/${i}.txt`] = 'x';
+        await expect(xlsxToMarkdown(await zipOf(files))).rejects.toThrow(/too many parts/);
+    }, 30000);
+});
