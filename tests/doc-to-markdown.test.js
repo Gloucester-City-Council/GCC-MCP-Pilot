@@ -269,3 +269,50 @@ describe('page furniture, spaced years and page-break paragraphs', () => {
         expect(label).toContain('carries on over\n\nMAKING THE CASE');
     });
 });
+
+describe('section running heads, chart axes, text beside charts, continuation across blocks', () => {
+    const item = (str, x, y, size = 10, width) => ({ str, x, y, size, width: width ?? str.length * size * 0.5, bold: false });
+    const body = (n, top = 700) => Array.from({ length: 8 }, (_, i) => item(`Unique page ${n} body line ${i} with enough words to look real`, 50, top - i * 14, 10, 400));
+
+    it('drops a section label printed in the same place on 3+ pages, keeps one that appears twice', () => {
+        const pages = Array.from({ length: 8 }, (_, k) => ({
+            page: k + 1,
+            items: [...body(k + 1), ...(k < 4 ? [item('MAKING THE CASE', 28, 808, 9)] : k < 6 ? [item('KEY FACTS', 28, 808, 9)] : [])],
+        }));
+        const md = pdfLayoutToMarkdown(pages);
+        expect(md).not.toContain('MAKING THE CASE');
+        expect(md).toContain('KEY FACTS');
+    });
+
+    it('drops a lone line of bare numbers (chart axis) but keeps a numeric row inside a table', () => {
+        const axis = [item('2000', 50, 400), item('2005', 120, 400), item('2010', 190, 400), item('2015', 260, 400), item('2020', 330, 400)];
+        const table = [
+            item('Band', 50, 300), item('A', 200, 300), item('B', 300, 300), item('C', 400, 300),
+            item('Total', 50, 286), item('1', 200, 286), item('2', 300, 286), item('3', 400, 286),
+        ];
+        const md = pdfLayoutToMarkdown([{ page: 1, items: [...body(1), ...axis, ...table] }]);
+        expect(md).not.toMatch(/2000\s+2005/);
+        expect(md).toContain('| Total | 1 | 2 | 3 |');
+    });
+
+    it('splits flowing text beside a chart whose rows do not line up, but not a table with one long-text column', () => {
+        const { splitColumns } = require('../lib/doc-to-markdown');
+        const text = Array.from({ length: 10 }, (_, i) => item(`Right column flowing prose line ${i} that is long enough to count here`, 330, 700 - i * 12, 10, 200));
+        const chart = Array.from({ length: 10 }, (_, i) => item(`L${i}`, 60, 695.5 - i * 17, 8, 12));
+        expect(splitColumns([...text, ...chart]).some(s => s.column)).toBe(true);
+
+        const rows = Array.from({ length: 10 }, (_, i) => [
+            item(`Description of item ${i} which is a long sentence of ordinary prose text`, 50, 700 - i * 14, 10, 220),
+            item(`${i}.00`, 330, 700 - i * 14, 10, 30),
+        ]).flat();
+        expect(splitColumns(rows).some(s => s.column)).toBe(false);
+    });
+
+    it('keeps one paragraph when a block ends mid-sentence and the next starts in lower case', () => {
+        const wide = item('The legacy of this policymaking is a system that manages', 50, 700, 10, 480);
+        const left = Array.from({ length: 12 }, (_, i) => item(i === 0 ? 'decline rather than shaping growth. Left col line' : `Left line ${i} of flowing text that is long enough to fill`, 50, 660 - i * 12, 10, 200));
+        const right = Array.from({ length: 12 }, (_, i) => item(`Right line ${i} of flowing text that is long enough to fill`, 330, 660 - i * 12, 10, 200));
+        const md = pdfLayoutToMarkdown([{ page: 1, items: [wide, ...left, ...right] }]);
+        expect(md).toContain('a system that manages decline rather than shaping growth.');
+    });
+});
