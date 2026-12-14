@@ -340,3 +340,31 @@ describe('text beside a chart whose tick labels cross the gutter', () => {
         expect(md.indexOf('devolution.')).toBeLessThan(md.indexOf('Right flowing prose line 0'));
     });
 });
+
+describe('narrow gutters and spanning headings', () => {
+    const { splitColumns } = require('../lib/doc-to-markdown');
+    const item = (str, x, y, size = 10, width) => ({ str, x, y, size, width: width ?? str.length * size * 0.5, bold: false });
+    const col = (label, x, w, n = 14, top = 700) => Array.from({ length: n }, (_, i) =>
+        item(`${label} flowing prose line ${i} of the column text`, x, top - i * 12, 10, w));
+
+    it('is not vetoed by a heading that spans the gap or a line that overshoots it', () => {
+        const heading = item('A heading set across the top of the left column', 50, 740, 14, 250); // runs past the gap
+        const left = col('Left', 50, 200, 30);
+        left[3] = { ...left[3], width: 201 }; // one justified line pokes 1pt past the column edge
+        const items = [heading, ...left, ...col('Right', 265, 200, 30)];
+        const segs = splitColumns(items);
+        expect(segs.some(s => s.column)).toBe(true);
+        const md = pdfLayoutToMarkdown([{ page: 1, items }]);
+        expect(md.indexOf('A heading set across')).toBeLessThan(md.indexOf('Left flowing prose line 0'));
+        expect(md.indexOf('Left flowing prose line 29')).toBeLessThan(md.indexOf('Right flowing prose line 0'));
+    });
+
+    it('accepts a gap under 5pt only when many lines start exactly at the left edge and at the gap edge', () => {
+        // 3pt gap, aligned starts on both sides: split
+        const aligned = [...col('Left', 50, 200), ...col('Right', 253, 200)];
+        expect(splitColumns(aligned).some(s => s.column)).toBe(true);
+        // 3pt gap but ragged starts (no shared edges): not a column layout
+        const ragged = [...col('Left', 50, 200), ...col('Right', 253, 200)].map((it, i) => ({ ...it, x: it.x + (i % 7) * 4 }));
+        expect(splitColumns(ragged).some(s => s.column)).toBe(false);
+    });
+});
