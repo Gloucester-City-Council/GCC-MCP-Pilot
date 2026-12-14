@@ -391,3 +391,21 @@ describe('footnotes and wrapped list-like lines', () => {
         expect(md).toContain("a. Includes 'External Trading Accounts' and other items that wrap on.");
     });
 });
+
+describe('tick-matrix tables', () => {
+    const item = (str, x, y, size = 12, width) => ({ str, x, y, size, width: width ?? str.length * size * 0.5, bold: false });
+    it('rebuilds wrapped row descriptions with X marks under their column headings', () => {
+        const items = [
+            item('Detail', 54, 589, 12, 40), item('Foundation', 302, 589, 12, 60), item('Mayoral', 386, 589, 12, 45), item('Established', 469, 589, 12, 65),
+            item('Access to a multi-departmental, long-term ', 54, 549, 12, 220), item('X ', 469, 542, 12, 10), item('integrated funding settlement', 54, 535, 12, 160),
+            item('Long-term investment fund, with an agreed ', 54, 515, 12, 225), item('X ', 302, 508, 12, 10), item('X ', 386, 508, 12, 10), item('X ', 469, 508, 12, 10), item('annual allocation', 54, 501, 12, 85),
+            item('Removal of gateway review', 54, 481, 12, 150), item('X ', 469, 474, 12, 10), item('after Gateway One', 54, 467, 12, 100),
+            item('Single pot', 54, 447, 12, 60), item('X ', 302, 447, 12, 10), item('X ', 386, 447, 12, 10), item('X ', 469, 447, 12, 10),
+        ];
+        const md = pdfLayoutToMarkdown([{ page: 1, items }]);
+        expect(md).toContain('| Detail | Foundation | Mayoral | Established |');
+        expect(md).toContain('| Access to a multi-departmental, long-term integrated funding settlement |  |  | X |');
+        expect(md).toContain('| Long-term investment fund, with an agreed annual allocation | X | X | X |');
+        expect(md).toContain('| Single pot | X | X | X |');
+    });
+});
