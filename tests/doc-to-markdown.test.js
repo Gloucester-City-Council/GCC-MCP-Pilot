@@ -316,3 +316,27 @@ describe('section running heads, chart axes, text beside charts, continuation ac
         expect(md).toContain('a system that manages decline rather than shaping growth.');
     });
 });
+
+describe('text beside a chart whose tick labels cross the gutter', () => {
+    const { splitColumns } = require('../lib/doc-to-markdown');
+    const item = (str, x, y, size = 10, width) => ({ str, x, y, size, width: width ?? str.length * size * 0.5, bold: false });
+    const prose = (label, x, top, n = 10) => Array.from({ length: n }, (_, i) => item(`${label} flowing prose line ${i} that is long enough to count here`, x, top - i * 12, 10, 200));
+
+    it('is not blocked by short axis ticks that run across the gap, and keeps ticks out of the prose', () => {
+        const ticks = ['0–4', '5–9', '10–14', '15–19', '20–24', '25–29', '30–34', '35–39'].map((t, i) => item(t, 100 + i * 45, 40, 8, 25));
+        const items = [...prose('Right', 330, 700), ...Array.from({ length: 6 }, (_, i) => item(`${i * 2}`, 60, 650.5 - i * 31, 8, 10)), ...ticks];
+        const md = pdfLayoutToMarkdown([{ page: 1, items }]);
+        expect(splitColumns(items).some(s => s.column)).toBe(true);
+        // the prose stays one clean block: no tick label (or chart number) lands inside it
+        const block = md.slice(md.indexOf('Right flowing prose line 0'), md.indexOf('line 9'));
+        expect(block).not.toMatch(/\d–\d/);
+        expect(block).not.toMatch(/\n\s*\d+\s*\n/);
+    });
+
+    it('does not mistake a short lower-case last line of a paragraph for a chart label', () => {
+        const left = Array.from({ length: 10 }, (_, i) => item(i === 9 ? 'devolution.' : `Left prose line ${i} that is long enough to fill the column`, 50, 700 - i * 12, 10, i === 9 ? 55 : 200));
+        const md = pdfLayoutToMarkdown([{ page: 1, items: [...left, ...prose('Right', 330, 700)] }]);
+        expect(md).toContain('devolution.');
+        expect(md.indexOf('devolution.')).toBeLessThan(md.indexOf('Right flowing prose line 0'));
+    });
+});
